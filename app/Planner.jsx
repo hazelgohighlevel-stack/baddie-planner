@@ -159,6 +159,10 @@ export default function Planner() {
   );
 
   const syncGmail = async () => {
+    if (!data?.account.googleEmail) {
+      window.location.href = '/connect';
+      return;
+    }
     setSyncing(true);
     try {
       const r = await api('/api/gmail/sync', { method: 'POST' });
@@ -326,7 +330,7 @@ export default function Planner() {
         {!data.account.googleEmail && data.account.googleAvailable && view !== 'settings' && (
           <div className="banner row">
             <span style={{ flex: 1 }}>Connect your Google account so client emails can become tasks and files save to Drive.</span>
-            <a className="btn primary" href="/api/google/connect">Connect Google</a>
+            <a className="btn primary" href="/connect">Connect Google</a>
           </div>
         )}
         {!activeClients.length && view !== 'settings' && (
@@ -811,7 +815,7 @@ function Settings({ data, save }) {
         <div className="list-row"><span>Drive folder</span><span>{data.account.driveRoot ? <a className="link" href={data.account.driveRoot} target="_blank" rel="noreferrer">Baddie Planner ↗</a> : 'Created with your first client'}</span></div>
         <div className="row" style={{ marginTop: 12 }}>
           {data.account.googleAvailable && (
-            <a className={`btn ${data.account.googleEmail ? 'ghost' : 'primary'}`} href="/api/google/connect">{data.account.googleEmail ? 'Reconnect Google' : 'Connect Google'}</a>
+            <a className={`btn ${data.account.googleEmail ? 'ghost' : 'primary'}`} href="/connect">{data.account.googleEmail ? "Reconnect Google" : "Connect Google"}</a>
           )}
           {data.account.googleEmail && (
             <button className="btn ghost" onClick={async () => { if (!window.confirm('Disconnect Google? Gmail checks and Drive uploads will stop until you connect again.')) return; await fetch('/api/google/disconnect', { method: 'POST' }); window.location.reload(); }}>Disconnect Google</button>

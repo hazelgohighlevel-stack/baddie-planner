@@ -47,7 +47,7 @@ export default function AuthForm({ initialMode = 'signin', token = '' }) {
   return (
     <main className="login">
       <div className="login-wrap">
-        <section className="login-pitch">
+        <section className="login-pitch glass-dark">
           <Crown size={56} white />
           <h1>Baddie Planner</h1>
           <p className="tag">Built for VAs</p>
@@ -58,7 +58,7 @@ export default function AuthForm({ initialMode = 'signin', token = '' }) {
             <li>Checklists, labels, goals and a timer for billable hours</li>
           </ul>
         </section>
-        <form className="login-card" onSubmit={submit}>
+        <form className="login-card glass" onSubmit={submit}>
           <h2>{TITLES[mode]}</h2>
           {mode === 'forgot' && <p className="muted">Enter your email and we'll send you a link to set a new password.</p>}
           {mode === 'reset' && !token && <p className="error">This reset link is missing its code. Ask for a new one.</p>}
@@ -103,6 +103,7 @@ export default function AuthForm({ initialMode = 'signin', token = '' }) {
             {mode === 'signup' && <>Already have an account? <button type="button" className="link" onClick={() => go('signin')}>Sign in</button></>}
             {(mode === 'forgot' || mode === 'reset') && <button type="button" className="link" onClick={() => { if (mode === 'reset') window.history.replaceState(null, '', '/'); go('signin'); }}>Back to sign in</button>}
           </p>
+          <p className="legal-links"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
         </form>
       </div>
     </main>
