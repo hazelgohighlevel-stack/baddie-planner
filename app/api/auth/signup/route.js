@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { getUserByEmail, saveUser } from '@/lib/db';
+import { getUserByEmail, saveUser, usingLocalStore } from '@/lib/db';
 import { hashPassword, passwordProblem, setSessionCookie, publicUser } from '@/lib/session';
 
 export async function POST(req) {
+  if (usingLocalStore && process.env.NODE_ENV === 'production') {
+    return NextResponse.json({ error: 'Sign-ups open soon. The planner is still being set up.' }, { status: 503 });
+  }
   const { name, email, password } = await req.json().catch(() => ({}));
   const e = String(email || '').trim().toLowerCase();
   const n = String(name || '').trim().slice(0, 80);

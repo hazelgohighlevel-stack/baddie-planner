@@ -2,7 +2,7 @@ import './globals.css';
 
 export const metadata = {
   title: 'Baddie Planner',
-  description: 'Client work planner for Your GHL Baddie',
+  description: 'Baddie Planner: the client work planner built for VAs',
   robots: { index: false, follow: false },
 };
 
