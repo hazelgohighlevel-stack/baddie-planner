@@ -108,6 +108,9 @@ export default function Planner() {
       const qs = new URLSearchParams(window.location.search);
       const v = qs.get('view');
       if (['board', 'calendar', 'review', 'clients', 'time', 'settings'].includes(v)) setView(v);
+      if (qs.get('connected')) say('Google connected. Gmail and Drive are ready.');
+      if (qs.get('error')) say(qs.get('error'), true);
+      if (qs.get('connected') || qs.get('error') || v) window.history.replaceState(null, '', '/');
       const id = qs.get('task');
       const t = d?.tasks.find((x) => x.id === id);
       if (t) setEditing(structuredClone(t));
@@ -254,8 +257,8 @@ export default function Planner() {
         <div className="brand">
           <Crown size={36} white />
           <div>
-            <small>YOUR GHL BADDIE</small>
             <strong>Baddie Planner</strong>
+            <small>BUILT FOR VAs</small>
           </div>
         </div>
         <nav>
@@ -282,7 +285,11 @@ export default function Planner() {
             </button>
           ))}
         </div>
-        <div className="side-foot">YOUR GHL BADDIE / HAZEL CARANGUIAN</div>
+        <div className="side-foot">
+          <span className="me">{data.user.name}</span>
+          <span className="me-email">{data.user.email}</span>
+          <a className="link light" href="/api/auth/logout">Sign out</a>
+        </div>
       </aside>
 
       <main className="main">
@@ -315,6 +322,12 @@ export default function Planner() {
 
         {data.account.localStore && (
           <div className="banner">Preview mode: data is saved on this machine only. Connect the database to keep it for real.</div>
+        )}
+        {!data.account.googleEmail && data.account.googleAvailable && view !== 'settings' && (
+          <div className="banner row">
+            <span style={{ flex: 1 }}>Connect your Google account so client emails can become tasks and files save to Drive.</span>
+            <a className="btn primary" href="/api/google/connect">Connect Google</a>
+          </div>
         )}
         {!activeClients.length && view !== 'settings' && (
           <div className="empty-hero">
@@ -421,7 +434,7 @@ function confirmDelete(name) {
 }
 
 function allEmails(data) {
-  const set = new Set([...(data.account.email ? [data.account.email] : []), ...(data.settings.team || []), ...data.clients.map((c) => c.ownerEmail).filter(Boolean)]);
+  const set = new Set([data.user.email, ...(data.account.googleEmail ? [data.account.googleEmail] : []), ...(data.settings.team || []), ...data.clients.map((c) => c.ownerEmail).filter(Boolean)]);
   return [...set];
 }
 
@@ -762,7 +775,7 @@ function Settings({ data, save }) {
     <div className="settings">
       <section className="panel">
         <h2>Your emails</h2>
-        <p className="muted">These are the addresses you can make responsible for a client or task. Whoever is picked gets the email notifications.</p>
+        <p className="muted">These are the addresses you can make responsible for a client or task, for example your other inboxes or a teammate. Whoever is picked gets the email notifications.</p>
         {(s.team || []).map((e) => (
           <div key={e} className="list-row">
             <span>{e}</span>
@@ -792,11 +805,17 @@ function Settings({ data, save }) {
       </section>
       <section className="panel">
         <h2>Connections</h2>
-        <div className="list-row"><span>Google account</span><span>{data.account.email || (data.account.googleReady ? 'Not connected' : 'Google keys not set up yet')}</span></div>
+        <div className="list-row"><span>Signed in as</span><span>{data.user.name} ({data.user.email})</span></div>
+        <div className="list-row"><span>Google account (Gmail + Drive)</span><span>{data.account.googleEmail || (data.account.googleAvailable ? 'Not connected' : 'Not available yet')}</span></div>
         <div className="list-row"><span>Gmail last checked</span><span>{s.lastSync ? fmtDateTime(s.lastSync) : 'Never'} (also checked every morning automatically)</span></div>
         <div className="list-row"><span>Drive folder</span><span>{data.account.driveRoot ? <a className="link" href={data.account.driveRoot} target="_blank" rel="noreferrer">Baddie Planner ↗</a> : 'Created with your first client'}</span></div>
         <div className="row" style={{ marginTop: 12 }}>
-          <a className="btn ghost" href="/api/auth/login">Reconnect Google</a>
+          {data.account.googleAvailable && (
+            <a className={`btn ${data.account.googleEmail ? 'ghost' : 'primary'}`} href="/api/google/connect">{data.account.googleEmail ? 'Reconnect Google' : 'Connect Google'}</a>
+          )}
+          {data.account.googleEmail && (
+            <button className="btn ghost" onClick={async () => { if (!window.confirm('Disconnect Google? Gmail checks and Drive uploads will stop until you connect again.')) return; await fetch('/api/google/disconnect', { method: 'POST' }); window.location.reload(); }}>Disconnect Google</button>
+          )}
           <a className="btn ghost" href="/api/auth/logout">Sign out</a>
         </div>
       </section>
