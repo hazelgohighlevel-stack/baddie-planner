@@ -246,6 +246,65 @@ export default function Planner() {
 
   const running = data.tasks.find((t) => t.runningSince);
 
+  // Saves a task draft without closing it. Returns the saved task, or null if it can't be saved.
+  const persistDraft = async (t) => {
+    const { _new, _inboxId, _suggest, ...doc } = t;
+    if (!doc.title.trim()) { say('Give the task a title first', true); return null; }
+    if (doc.start && doc.finish && new Date(doc.finish) < new Date(doc.start)) { say('Finish time is before start time', true); return null; }
+    const prev = data.tasks.find((x) => x.id === doc.id);
+    if (doc.status === 'done' && prev?.status !== 'done') doc.completedAt = new Date().toISOString();
+    const saved = await save('task', doc);
+    if (!saved) return null;
+    if (_inboxId) {
+      const m = data.inbox.find((x) => x.id === _inboxId);
+      setData((d) => ({ ...d, inbox: d.inbox.filter((x) => x.id !== _inboxId) }));
+      if (m) api('/api/data', { method: 'POST', body: JSON.stringify({ kind: 'inbox', doc: { ...m, status: 'approved', taskId: doc.id } }) }).catch(() => {});
+    }
+    return { saved, prev };
+  };
+
+  // Adds a subtask under a task (saving the main task first if it's new) and puts it on the board.
+  const addSubtask = async (parent, { title, notes = '' }) => {
+    let p = parent;
+    if (!data.tasks.some((x) => x.id === parent.id)) {
+      const r = await persistDraft(parent);
+      if (!r) return null;
+      p = r.saved;
+      setEditing((e) => (e && e.id === p.id ? { ...e, _new: false, _inboxId: undefined } : e));
+    }
+    const child = {
+      id: uid(),
+      title: title.trim(),
+      notes,
+      status: 'todo',
+      clientId: p.clientId,
+      projectId: p.projectId || '',
+      goalId: p.goalId || '',
+      parentId: p.id,
+      labels: [],
+      start: null,
+      finish: null,
+      assignee: p.assignee || '',
+      checklist: [],
+      files: [],
+      timeLogs: [],
+      createdAt: new Date().toISOString(),
+      ...(p.source ? { source: p.source } : {}),
+    };
+    const saved = await save('task', child);
+    if (saved) say(`Added "${saved.title}" to your board`);
+    return saved;
+  };
+
+  // Opens another task from inside the task window, saving the current one first.
+  const openFromModal = async (current, next) => {
+    if (current && current.title.trim()) {
+      const r = await persistDraft(current);
+      if (!r) return;
+    }
+    setEditing(structuredClone(next));
+  };
+
   const NAV = [
     ['board', 'Board'],
     ['calendar', 'Calendar'],
@@ -342,7 +401,7 @@ export default function Planner() {
         )}
 
         {view === 'board' && activeClients.length > 0 && (
-          <Board tasks={visibleTasks} clientsById={clientsById} labels={data.settings.labels} onOpen={(t) => setEditing(structuredClone(t))} onMove={(t, status) => save('task', { ...t, status, completedAt: status === 'done' ? new Date().toISOString() : null })} onNew={(status) => newTask({ status })} onTimer={toggleTimer} />
+          <Board tasks={visibleTasks} allTasks={data.tasks} clientsById={clientsById} labels={data.settings.labels} onOpen={(t) => setEditing(structuredClone(t))} onMove={(t, status) => save('task', { ...t, status, completedAt: status === 'done' ? new Date().toISOString() : null })} onNew={(status) => newTask({ status })} onTimer={toggleTimer} />
         )}
         {view === 'calendar' && activeClients.length > 0 && (
           <Calendar tasks={visibleTasks} clientsById={clientsById} onOpen={(t) => setEditing(structuredClone(t))} onNew={(date) => { const s = new Date(date); s.setHours(9, 0, 0, 0); const f = new Date(s); f.setHours(10); newTask({ start: s.toISOString(), finish: f.toISOString() }); }} />
@@ -358,6 +417,7 @@ export default function Planner() {
                 assignee: c?.ownerEmail || '',
                 source: { gmailId: m.id, threadId: m.threadId, from: m.from, subject: m.subject, date: m.date },
                 _inboxId: m.id,
+                _suggest: true,
               });
             }}
             onDismiss={async (m) => {
@@ -382,19 +442,13 @@ export default function Planner() {
           onClose={() => setEditing(null)}
           onTimer={toggleTimer}
           say={say}
+          onAddSubtask={addSubtask}
+          onOpenTask={openFromModal}
+          onSaveChild={(c) => save('task', c)}
           onSave={async (t) => {
-            const { _new, _inboxId, ...doc } = t;
-            if (!doc.title.trim()) return say('Give the task a title first', true);
-            if (doc.start && doc.finish && new Date(doc.finish) < new Date(doc.start)) return say('Finish time is before start time', true);
-            const prev = data.tasks.find((x) => x.id === doc.id);
-            if (doc.status === 'done' && prev?.status !== 'done') doc.completedAt = new Date().toISOString();
-            const saved = await save('task', doc);
-            if (!saved) return;
-            if (_inboxId) {
-              const m = data.inbox.find((x) => x.id === _inboxId);
-              setData((d) => ({ ...d, inbox: d.inbox.filter((x) => x.id !== _inboxId) }));
-              if (m) api('/api/data', { method: 'POST', body: JSON.stringify({ kind: 'inbox', doc: { ...m, status: 'approved', taskId: doc.id } }) }).catch(() => {});
-            }
+            const r = await persistDraft(t);
+            if (!r) return;
+            const { saved, prev } = r;
             const notified = saved.assignee && saved.assignee !== prev?.assignee && saved.notified?.assigned === saved.assignee;
             say(notified ? `Saved, and ${saved.assignee} was notified` : 'Task saved');
             setEditing(null);
@@ -443,7 +497,10 @@ function allEmails(data) {
 }
 
 // ---------- Board ----------
-function Board({ tasks, clientsById, labels, onOpen, onMove, onNew, onTimer }) {
+function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, onTimer }) {
+  const byId = Object.fromEntries(allTasks.map((t) => [t.id, t]));
+  const kids = {};
+  allTasks.forEach((t) => { if (t.parentId) (kids[t.parentId] ||= []).push(t); });
   const [over, setOver] = useState(null);
   const sorted = (list) =>
     [...list].sort((a, b) => {
@@ -475,7 +532,7 @@ function Board({ tasks, clientsById, labels, onOpen, onMove, onNew, onTimer }) {
               <button className="link" onClick={() => onNew(s.id)}>+ Add</button>
             </div>
             {list.map((t) => (
-              <TaskCard key={t.id} t={t} client={clientsById[t.clientId]} labels={labels} onOpen={onOpen} onTimer={onTimer} />
+              <TaskCard key={t.id} t={t} client={clientsById[t.clientId]} labels={labels} onOpen={onOpen} onTimer={onTimer} parent={byId[t.parentId]} subtasks={kids[t.id] || []} />
             ))}
             {!list.length && <p className="col-empty">Drop tasks here</p>}
           </section>
@@ -485,7 +542,8 @@ function Board({ tasks, clientsById, labels, onOpen, onMove, onNew, onTimer }) {
   );
 }
 
-function TaskCard({ t, client, labels, onOpen, onTimer }) {
+function TaskCard({ t, client, labels, onOpen, onTimer, parent, subtasks = [] }) {
+  const subDone = subtasks.filter((x) => x.status === 'done').length;
   const done = (t.checklist || []).filter((c) => c.done).length;
   const total = (t.checklist || []).length;
   const labelColor = (n) => labels.find((l) => l.name === n)?.color || '#102544';
@@ -498,6 +556,7 @@ function TaskCard({ t, client, labels, onOpen, onTimer }) {
       style={{ borderLeftColor: client?.color || '#102544' }}
     >
       <div className="card-client">{client?.name || 'No client'}{t.source ? ' · from email' : ''}</div>
+      {parent && <div className="card-parent" title={`Part of: ${parent.title}`}>↳ {parent.title}</div>}
       <h4>{t.title}</h4>
       {t.labels?.length > 0 && (
         <div className="chips">
@@ -506,6 +565,7 @@ function TaskCard({ t, client, labels, onOpen, onTimer }) {
       )}
       <div className="card-meta">
         {t.finish && <span className={isOverdue(t) ? 'late' : ''}>{isOverdue(t) ? 'Overdue · ' : 'Due '}{fmtDateTime(t.finish)}</span>}
+        {subtasks.length > 0 && <span title="Subtasks done">◇ {subDone}/{subtasks.length} subtasks</span>}
         {total > 0 && <span>☑ {done}/{total}</span>}
         {t.files?.length > 0 && <span>📎 {t.files.length}</span>}
         {trackedMs(t) > 0 && <span>⏱ {hours(trackedMs(t))}h</span>}
@@ -595,8 +655,104 @@ function Calendar({ tasks, clientsById, onOpen, onNew }) {
   );
 }
 
+// ---------- Full email ----------
+const emailCache = new Map();
+function fmtSize(b) {
+  if (!b) return '';
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${Math.round(b / 1024)} KB`;
+  return `${(b / 1048576).toFixed(1)} MB`;
+}
+function attUrl(id, a, dl) {
+  const q = new URLSearchParams({ msg: id, att: a.id, name: a.name, type: a.mimeType });
+  if (dl) q.set('dl', '1');
+  return `/api/gmail/attachment?${q}`;
+}
+
+function EmailView({ id, clientId, clientName, onFileSaved, savedNames = [] }) {
+  const [m, setM] = useState(emailCache.get(id) || null);
+  const [err, setErr] = useState('');
+  const [plain, setPlain] = useState(false);
+  const [saving, setSaving] = useState({});
+  const [saved, setSaved] = useState({});
+  const frame = useRef(null);
+
+  useEffect(() => {
+    if (emailCache.has(id)) return;
+    let live = true;
+    api(`/api/gmail/message?id=${encodeURIComponent(id)}`)
+      .then((r) => { emailCache.set(id, r); if (live) setM(r); })
+      .catch((e) => live && setErr(e.message));
+    return () => { live = false; };
+  }, [id]);
+
+  const fit = () => {
+    const f = frame.current;
+    try { if (f?.contentDocument?.body) f.style.height = Math.min(900, f.contentDocument.body.scrollHeight + 24) + 'px'; } catch {}
+  };
+
+  const toDrive = async (a) => {
+    setSaving((s) => ({ ...s, [a.id]: true }));
+    try {
+      const f = await api('/api/gmail/attachment', { method: 'POST', body: JSON.stringify({ msg: id, att: a.id, name: a.name, mimeType: a.mimeType, clientId }) });
+      setSaved((s) => ({ ...s, [a.id]: f }));
+      onFileSaved?.(f);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setSaving((s) => ({ ...s, [a.id]: false }));
+    }
+  };
+
+  if (err && !m) return <div className="email-box muted">Couldn't load this email: {err}</div>;
+  if (!m) return <div className="email-box muted">Loading the full email…</div>;
+  const html = m.html
+    ? `<base target="_blank"><style>body{font:14px/1.55 -apple-system,Segoe UI,Roboto,sans-serif;color:#102544;margin:0;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%}</style>${m.html}`
+    : '';
+  return (
+    <div className="email-box">
+      <div className="email-meta small">
+        <div><b>From</b> {m.from}</div>
+        {m.to && <div><b>To</b> {m.to}</div>}
+        {m.cc && <div><b>Cc</b> {m.cc}</div>}
+        <div><b>Date</b> {fmtDateTime(m.date)}</div>
+        {html && <button className="link" onClick={() => setPlain((x) => !x)}>{plain ? 'Show formatted' : 'Show plain text'}</button>}
+      </div>
+      {html && !plain ? (
+        <iframe ref={frame} className="email-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={html} onLoad={fit} title="Email" />
+      ) : (
+        <pre className="email-text">{m.text || '(This email has no text.)'}</pre>
+      )}
+      {m.attachments.length > 0 && (
+        <div className="email-atts">
+          <div className="field-title">Attachments ({m.attachments.length})</div>
+          {m.attachments.map((a) => {
+            const done = saved[a.id] || (savedNames.includes(a.name) ? { url: null } : null);
+            return (
+              <div key={a.id} className="att">
+                <span className="att-name">📎 {a.name} <span className="muted small">{fmtSize(a.size)}</span></span>
+                <span className="row">
+                  <a className="link" href={attUrl(id, a)} target="_blank" rel="noreferrer">View</a>
+                  <a className="link" href={attUrl(id, a, true)}>Download</a>
+                  {done ? (
+                    done.url ? <a className="link ok" href={done.url} target="_blank" rel="noreferrer">✓ In Drive ↗</a> : <span className="ok small">✓ In Drive</span>
+                  ) : (
+                    <button className="link" disabled={saving[a.id]} onClick={() => toDrive(a)}>{saving[a.id] ? 'Saving…' : `Save to ${clientName || 'client'} Drive`}</button>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {err && <div className="small late">{err}</div>}
+    </div>
+  );
+}
+
 // ---------- Review tray ----------
 function Review({ inbox, clientsById, lastSync, onSync, syncing, onApprove, onDismiss }) {
+  const [open, setOpen] = useState({});
   return (
     <div className="review">
       <div className="review-head">
@@ -618,8 +774,12 @@ function Review({ inbox, clientsById, lastSync, onSync, syncing, onApprove, onDi
                 <span className="muted">{nameOnly(m.from)} · {fmtDateTime(m.date)}</span>
               </div>
               <div className="mail-subj">{m.subject}</div>
-              <div className="muted clamp">{m.snippet}</div>
-              <a className="link" href={`https://mail.google.com/mail/u/0/#all/${m.threadId}`} target="_blank" rel="noreferrer">Open in Gmail ↗</a>
+              {!open[m.id] && <div className="muted clamp">{m.snippet}</div>}
+              {open[m.id] && <EmailView id={m.id} clientId={m.clientId} clientName={c?.name} />}
+              <div className="row mail-links">
+                <button className="link" onClick={() => setOpen((o) => ({ ...o, [m.id]: !o[m.id] }))}>{open[m.id] ? 'Hide full email' : 'Read full email & attachments'}</button>
+                <a className="link" href={`https://mail.google.com/mail/u/0/#all/${m.threadId}`} target="_blank" rel="noreferrer">Open in Gmail ↗</a>
+              </div>
             </div>
             <div className="mail-actions">
               <button className="btn primary" onClick={() => onApprove(m)}>Make task</button>
@@ -694,10 +854,13 @@ function ProjectBlock({ p, tasks, save, remove, onOpenTask, onNewTask }) {
         <div className="goals-title">Goals</div>
         {goals.map((g) => {
           const late = !g.done && g.target && new Date(g.target + 'T23:59') < new Date();
+          const linked = tasks.filter((t) => t.goalId === g.id);
+          const linkedDone = linked.filter((t) => t.status === 'done').length;
           return (
             <label key={g.id} className={`goal ${g.done ? 'done' : ''}`}>
               <input type="checkbox" checked={!!g.done} onChange={() => setGoals(goals.map((x) => (x.id === g.id ? { ...x, done: !x.done } : x)))} />
               <span>{g.text}</span>
+              {linked.length > 0 && <em className="goal-count">{linkedDone}/{linked.length} tasks</em>}
               {g.target && <em className={late ? 'late' : ''}>by {new Date(g.target + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</em>}
               <button className="x" onClick={(e) => { e.preventDefault(); setGoals(goals.filter((x) => x.id !== g.id)); }}>×</button>
             </label>
@@ -828,8 +991,14 @@ function Settings({ data, save }) {
 }
 
 // ---------- Task modal ----------
-function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete, onTimer, say }) {
+function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete, onTimer, say, onAddSubtask, onOpenTask, onSaveChild }) {
   const [item, setItem] = useState('');
+  const [subText, setSubText] = useState('');
+  const [showEmail, setShowEmail] = useState(!!task._inboxId);
+  const [ideas, setIdeas] = useState(null); // null = not asked yet
+  const [ideasBusy, setIdeasBusy] = useState(false);
+  const [ideasSource, setIdeasSource] = useState('');
+  const [adding, setAdding] = useState({});
   const [uploading, setUploading] = useState(0);
   const fileRef = useRef(null);
   const t = task;
@@ -838,6 +1007,56 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
   const client = clientsById[t.clientId];
   const emails = allEmails(data);
   const isSaved = data.tasks.some((x) => x.id === t.id);
+  const project = data.projects.find((p) => p.id === t.projectId);
+  const goals = project?.goals || [];
+  const parent = t.parentId ? data.tasks.find((x) => x.id === t.parentId) : null;
+  const subtasks = data.tasks.filter((x) => x.parentId === t.id);
+  const subDone = subtasks.filter((x) => x.status === 'done').length;
+  const gmailId = t.source?.gmailId;
+
+  const suggest = useCallback(async () => {
+    if (!gmailId) return;
+    setIdeasBusy(true);
+    try {
+      const r = await api('/api/gmail/suggest', { method: 'POST', body: JSON.stringify({ id: gmailId }) });
+      setIdeas(r.tasks.map((x, i) => ({ ...x, key: i })));
+      setIdeasSource(r.source);
+    } catch (e) {
+      say(e.message, true);
+      setIdeas([]);
+    } finally {
+      setIdeasBusy(false);
+    }
+  }, [gmailId, say]);
+
+  useEffect(() => {
+    if (task._suggest) suggest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Fill the notes with the full email the first time a task is made from it.
+  useEffect(() => {
+    if (!task._inboxId || !gmailId) return;
+    let live = true;
+    api(`/api/gmail/message?id=${encodeURIComponent(gmailId)}`).then((m) => {
+      emailCache.set(gmailId, m);
+      if (!live) return;
+      setTask((x) => (x.id === task.id && x.notes?.startsWith('From ') && x.notes.length < 600 ? { ...x, notes: `From ${m.from}\n${fmtDateTime(m.date)}\n\n${m.text}`.slice(0, 20000) } : x));
+    }).catch(() => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const addIdea = async (idea) => {
+    if (!idea.title.trim()) return;
+    setAdding((a) => ({ ...a, [idea.key]: true }));
+    const saved = await onAddSubtask(t, idea);
+    setAdding((a) => ({ ...a, [idea.key]: false }));
+    if (saved) setIdeas((list) => list.map((x) => (x.key === idea.key ? { ...x, addedId: saved.id } : x)));
+  };
+  const addAllIdeas = async () => {
+    for (const idea of (ideas || []).filter((x) => !x.addedId && x.title.trim())) await addIdea(idea);
+  };
 
   useEffect(() => {
     const k = (e) => e.key === 'Escape' && onClose();
@@ -872,10 +1091,60 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
           <input className="title-input" placeholder="Task title" value={t.title} onChange={(e) => set('title', e.target.value)} autoFocus={!t.title} />
           <button className="x big" onClick={onClose} aria-label="Close">×</button>
         </div>
+        {parent && (
+          <div className="source">
+            Subtask of <button className="link" onClick={() => onOpenTask(t, parent)}><strong>{parent.title}</strong></button>
+          </div>
+        )}
         {t.source && (
           <div className="source">
             From email: <strong>{nameOnly(t.source.from)}</strong> · {t.source.subject}{' '}
+            {gmailId && <button className="link" onClick={() => setShowEmail((x) => !x)}>{showEmail ? 'Hide email' : 'Show full email & attachments'}</button>}{' '}
             <a className="link" href={`https://mail.google.com/mail/u/0/#all/${t.source.threadId}`} target="_blank" rel="noreferrer">Open in Gmail ↗</a>
+          </div>
+        )}
+        {gmailId && showEmail && (
+          <EmailView
+            id={gmailId}
+            clientId={t.clientId}
+            clientName={client?.name}
+            savedNames={(t.files || []).map((f) => f.name)}
+            onFileSaved={(f) => { setTask((x) => ({ ...x, files: [...(x.files || []), f] })); say(`${f.name} saved to Drive and added to this task`); }}
+          />
+        )}
+        {gmailId && !t.parentId && (
+          <div className="ideas">
+            <div className="ideas-head">
+              <div className="field-title">Suggested tasks from this email</div>
+              {ideas === null ? (
+                <button className="btn ghost small-btn" onClick={suggest} disabled={ideasBusy}>{ideasBusy ? 'Reading the email…' : '✨ Suggest tasks'}</button>
+              ) : (
+                <span className="row">
+                  <button className="link" onClick={suggest} disabled={ideasBusy}>{ideasBusy ? 'Reading…' : 'Suggest again'}</button>
+                  {ideas.some((x) => !x.addedId) && <button className="btn primary small-btn" onClick={addAllIdeas}>Add all</button>}
+                </span>
+              )}
+            </div>
+            {ideasBusy && ideas === null && <p className="muted small">Reading the email and working out what needs doing first…</p>}
+            {ideas?.length === 0 && <p className="muted small">No clear to-dos in this email. Add your own subtasks below.</p>}
+            {ideas?.map((idea, i) => (
+              <div key={idea.key} className={`idea ${idea.addedId ? 'added' : ''}`}>
+                <span className="idea-num">{i + 1}</span>
+                <div className="idea-body">
+                  <input className="plain" value={idea.title} disabled={!!idea.addedId} onChange={(e) => setIdeas((l) => l.map((x) => (x.key === idea.key ? { ...x, title: e.target.value } : x)))} />
+                  {idea.notes && <div className="muted small">{idea.notes}</div>}
+                </div>
+                {idea.addedId ? (
+                  <button className="link ok" onClick={() => onOpenTask(t, data.tasks.find((x) => x.id === idea.addedId) || { id: idea.addedId })}>✓ Added · open</button>
+                ) : (
+                  <span className="row">
+                    <button className="btn primary small-btn" disabled={adding[idea.key]} onClick={() => addIdea(idea)}>{adding[idea.key] ? 'Adding…' : 'Add this task'}</button>
+                    <button className="x" title="Remove suggestion" onClick={() => setIdeas((l) => l.filter((x) => x.key !== idea.key))}>×</button>
+                  </span>
+                )}
+              </div>
+            ))}
+            {ideas?.length > 0 && <p className="muted small">Each one is added to your board as a subtask of this task, with the same client, project and goal. Open it to add labels, dates, a checklist or a different person.{ideasSource === 'basic' ? ' (Basic suggestions: smart suggestions are not available right now.)' : ''}</p>}
           </div>
         )}
         <div className="grid2">
@@ -885,9 +1154,21 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
             </select>
           </label>
           <label>Project
-            <select value={t.projectId || ''} onChange={(e) => set('projectId', e.target.value)}>
+            <select value={t.projectId || ''} onChange={(e) => setTask((x) => ({ ...x, projectId: e.target.value, goalId: '' }))}>
               <option value="">No project</option>
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          <label>Goal
+            <select value={t.goalId || ''} onChange={(e) => set('goalId', e.target.value)} disabled={!project}>
+              <option value="">{project ? (goals.length ? 'No goal' : 'This project has no goals yet') : 'Pick a project first'}</option>
+              {goals.map((g) => <option key={g.id} value={g.id}>{g.text}</option>)}
+            </select>
+          </label>
+          <label>Part of (main task)
+            <select value={t.parentId || ''} onChange={(e) => set('parentId', e.target.value)}>
+              <option value="">Nothing, this is a main task</option>
+              {data.tasks.filter((x) => x.id !== t.id && !x.parentId && x.clientId === t.clientId && x.status !== 'done' || x.id === t.parentId).map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
             </select>
           </label>
           <label>Start
@@ -927,6 +1208,23 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
         <label className="field">Notes
           <textarea rows={4} value={t.notes || ''} onChange={(e) => set('notes', e.target.value)} placeholder="Details, links, login notes…" />
         </label>
+
+        {!t.parentId && (
+          <div className="field">
+            <div className="field-title">Subtasks {subtasks.length > 0 && <span className="muted">({subDone}/{subtasks.length} done)</span>}</div>
+            {subtasks.length > 0 && <div className="bar"><span style={{ width: `${(subDone / subtasks.length) * 100}%` }} /></div>}
+            {subtasks.map((c) => (
+              <div key={c.id} className={`check ${c.status === 'done' ? 'done' : ''}`}>
+                <input type="checkbox" checked={c.status === 'done'} onChange={() => onSaveChild({ ...c, status: c.status === 'done' ? 'todo' : 'done', completedAt: c.status === 'done' ? null : new Date().toISOString() })} />
+                <button className="plain sub-open" onClick={() => onOpenTask(t, c)}>{c.title}</button>
+                <span className="muted small">{c.assignee ? c.assignee.split('@')[0] : ''}{c.finish ? ` · ${fmtDateTime(c.finish)}` : ''}</span>
+              </div>
+            ))}
+            <form className="row" onSubmit={async (e) => { e.preventDefault(); if (!subText.trim()) return; const ok = await onAddSubtask(t, { title: subText }); if (ok) setSubText(''); }}>
+              <input placeholder="Add a subtask (it goes on the board too) and press Enter" value={subText} onChange={(e) => setSubText(e.target.value)} />
+            </form>
+          </div>
+        )}
 
         <div className="field">
           <div className="field-title">Checklist {checklist.length > 0 && <span className="muted">({done}/{checklist.length})</span>}</div>

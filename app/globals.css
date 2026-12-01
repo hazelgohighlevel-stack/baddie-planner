@@ -333,3 +333,35 @@ input, select, textarea { background: rgba(255, 255, 255, .6); border: 1px solid
 .legal-card li { margin-bottom: 6px; }
 .legal-card .btn { margin: 10px 0; }
 .steps li { margin-bottom: 12px; }
+
+/* ---------- Full email, suggested tasks, subtasks ---------- */
+.mail-links { gap: 16px; margin-top: 6px; flex-wrap: wrap; }
+.email-box { margin: 10px 0 6px; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.72); border: 1px solid rgba(16,37,68,.10); box-shadow: inset 0 1px 0 rgba(255,255,255,.8); }
+.email-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; color: #4b5b73; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid rgba(16,37,68,.08); }
+.email-meta b { color: #102544; font-weight: 600; margin-right: 4px; }
+.email-meta .link { margin-left: auto; }
+.email-frame { width: 100%; height: 320px; border: 0; background: #fff; border-radius: 10px; display: block; }
+.email-text { white-space: pre-wrap; word-break: break-word; font: 14px/1.55 inherit; font-family: inherit; margin: 0; max-height: 520px; overflow: auto; color: #102544; }
+.email-atts { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(16,37,68,.08); }
+.att { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; flex-wrap: wrap; }
+.att-name { overflow-wrap: anywhere; }
+.att .row { gap: 14px; }
+.ok { color: #0F766E !important; }
+.ideas { margin: 12px 0; padding: 14px 16px; border-radius: 16px; background: linear-gradient(135deg, rgba(20,92,214,.08), rgba(182,138,66,.08)); border: 1px solid rgba(20,92,214,.18); }
+.ideas-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.ideas-head .field-title { margin: 0; }
+.ideas-head .row { gap: 12px; align-items: center; }
+.small-btn { padding: 6px 12px !important; font-size: 13px !important; }
+.idea { display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 12px; background: rgba(255,255,255,.75); margin-bottom: 6px; border: 1px solid rgba(16,37,68,.06); }
+.idea.added { opacity: .7; }
+.idea-num { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; background: #145CD6; margin-top: 3px; }
+.idea.added .idea-num { background: #0F766E; }
+.idea-body { flex: 1; min-width: 0; }
+.idea-body input.plain { width: 100%; font-weight: 600; }
+.idea .row { gap: 6px; align-items: center; flex: none; }
+.sub-open { flex: 1; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; font: inherit; }
+.sub-open:hover { color: #145CD6; text-decoration: underline; }
+.check.done .sub-open { text-decoration: line-through; opacity: .6; }
+.card-parent { font-size: 11.5px; color: #145CD6; margin: 2px 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal-count { color: #145CD6 !important; font-style: normal !important; }
+@media (max-width: 640px) { .idea { flex-wrap: wrap; } .ideas-head { flex-wrap: wrap; } }
