@@ -369,3 +369,4 @@ input, select, textarea { background: rgba(255, 255, 255, .6); border: 1px solid
 .idea-steps { margin: 4px 0 2px 18px; padding: 0; color: #4b5b73; }
 .idea-steps li { margin: 1px 0; }
 .idea-why { color: #8a6a2f; font-style: italic; margin-top: 3px; }
+.idea-body .muted { overflow-wrap: anywhere; white-space: pre-line; max-height: 7.5em; overflow: hidden; }
