@@ -6,6 +6,7 @@ import Crown from './Crown';
 // ---------- helpers ----------
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const STATUSES = [
+  { id: 'deps', name: 'Key dependencies', hint: 'Waiting on the client: logins, files, approvals, info' },
   { id: 'todo', name: 'To do' },
   { id: 'doing', name: 'Doing' },
   { id: 'done', name: 'Done' },
@@ -292,7 +293,7 @@ export default function Planner() {
       ...(p.source ? { source: p.source } : {}),
     };
     const saved = await save('task', child);
-    if (saved) say(`Added "${saved.title}" to your board`);
+    if (saved) say(`Added "${saved.title}" under "${p.title}"`);
     return saved;
   };
 
@@ -511,7 +512,8 @@ function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, on
   return (
     <div className="board">
       {STATUSES.map((s) => {
-        const list = sorted(tasks.filter((t) => (t.status || 'todo') === s.id));
+        // subtasks live inside their main task's card, not as their own cards
+        const list = sorted(tasks.filter((t) => (t.status || 'todo') === s.id && !(t.parentId && byId[t.parentId])));
         return (
           <section
             key={s.id}
@@ -527,14 +529,14 @@ function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, on
             }}
           >
             <div className="col-head">
-              <h3>{s.name}</h3>
+              <h3 title={s.hint || ''}>{s.name}</h3>
               <span className="pill">{list.length}</span>
               <button className="link" onClick={() => onNew(s.id)}>+ Add</button>
             </div>
             {list.map((t) => (
-              <TaskCard key={t.id} t={t} client={clientsById[t.clientId]} labels={labels} onOpen={onOpen} onTimer={onTimer} parent={byId[t.parentId]} subtasks={kids[t.id] || []} />
+              <TaskCard key={t.id} t={t} client={clientsById[t.clientId]} labels={labels} onOpen={onOpen} onTimer={onTimer} onToggleSub={(c) => onMove(c, c.status === 'done' ? 'todo' : 'done')} subtasks={kids[t.id] || []} />
             ))}
-            {!list.length && <p className="col-empty">Drop tasks here</p>}
+            {!list.length && <p className="col-empty">{s.hint || 'Drop tasks here'}</p>}
           </section>
         );
       })}
@@ -542,7 +544,7 @@ function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, on
   );
 }
 
-function TaskCard({ t, client, labels, onOpen, onTimer, parent, subtasks = [] }) {
+function TaskCard({ t, client, labels, onOpen, onTimer, onToggleSub, subtasks = [] }) {
   const subDone = subtasks.filter((x) => x.status === 'done').length;
   const done = (t.checklist || []).filter((c) => c.done).length;
   const total = (t.checklist || []).length;
@@ -556,7 +558,6 @@ function TaskCard({ t, client, labels, onOpen, onTimer, parent, subtasks = [] })
       style={{ borderLeftColor: client?.color || '#102544' }}
     >
       <div className="card-client">{client?.name || 'No client'}{t.source ? ' · from email' : ''}</div>
-      {parent && <div className="card-parent" title={`Part of: ${parent.title}`}>↳ {parent.title}</div>}
       <h4>{t.title}</h4>
       {t.labels?.length > 0 && (
         <div className="chips">
@@ -565,11 +566,25 @@ function TaskCard({ t, client, labels, onOpen, onTimer, parent, subtasks = [] })
       )}
       <div className="card-meta">
         {t.finish && <span className={isOverdue(t) ? 'late' : ''}>{isOverdue(t) ? 'Overdue · ' : 'Due '}{fmtDateTime(t.finish)}</span>}
-        {subtasks.length > 0 && <span title="Subtasks done">◇ {subDone}/{subtasks.length} subtasks</span>}
         {total > 0 && <span>☑ {done}/{total}</span>}
         {t.files?.length > 0 && <span>📎 {t.files.length}</span>}
         {trackedMs(t) > 0 && <span>⏱ {hours(trackedMs(t))}h</span>}
       </div>
+      {subtasks.length > 0 && (
+        <div className="card-subs" onClick={(e) => e.stopPropagation()}>
+          <div className="card-subs-head">
+            <span>Subtasks {subDone}/{subtasks.length}</span>
+            <span className="bar"><span style={{ width: `${(subDone / subtasks.length) * 100}%` }} /></span>
+          </div>
+          {[...subtasks].sort((a, b) => (a.status === 'done') - (b.status === 'done') || (a.createdAt || '').localeCompare(b.createdAt || '')).map((c) => (
+            <div key={c.id} className={`card-sub ${c.status === 'done' ? 'done' : ''}`}>
+              <input type="checkbox" checked={c.status === 'done'} onChange={() => onToggleSub(c)} aria-label={`Mark ${c.title} done`} />
+              <button className="sub-open" onClick={() => onOpen(c)}>{c.title}</button>
+              {c.finish && c.status !== 'done' && <em className={isOverdue(c) ? 'late' : ''}>{fmtDateTime(c.finish).replace(/,? \d{1,2}:\d{2}.*$/, '')}</em>}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="card-foot">
         <span className="who" title={t.assignee}>{t.assignee ? t.assignee.split('@')[0] : 'Unassigned'}</span>
         {t.status !== 'done' && (
@@ -1156,7 +1171,7 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
                 )}
               </div>
             ))}
-            {ideas?.length > 0 && <p className="muted small">Each one is added to your board as a subtask of this task, with the same client, project and goal. Open it to add labels, dates, a checklist or a different person.{ideasSource === 'basic' ? ` These are basic suggestions because the AI reader is off${ideasNote ? ` (${ideasNote})` : ''}.` : ''}</p>}
+            {ideas?.length > 0 && <p className="muted small">Each one is added as a subtask inside this task (you'll see it on this task's card, not as a separate card), with the same client, project and goal. Open it to add labels, dates, a checklist or a different person.{ideasSource === 'basic' ? ` These are basic suggestions because the AI reader is off${ideasNote ? ` (${ideasNote})` : ''}.` : ''}</p>}
           </div>
         )}
         <div className="grid2">
@@ -1233,7 +1248,7 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
               </div>
             ))}
             <form className="row" onSubmit={async (e) => { e.preventDefault(); if (!subText.trim()) return; const ok = await onAddSubtask(t, { title: subText }); if (ok) setSubText(''); }}>
-              <input placeholder="Add a subtask (it goes on the board too) and press Enter" value={subText} onChange={(e) => setSubText(e.target.value)} />
+              <input placeholder="Add a subtask and press Enter" value={subText} onChange={(e) => setSubText(e.target.value)} />
             </form>
           </div>
         )}
