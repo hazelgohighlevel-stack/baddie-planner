@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 import { guard, fail } from '@/lib/guard';
 import { gmailFull, gmailAttachment, isConnected } from '@/lib/google';
-import { suggestTasks } from '@/lib/suggest';
+import { getDoc, putDoc } from '@/lib/db';
+
+const DAILY = Number(process.env.AI_DAILY_LIMIT || 20);
+import { suggestTasks, basicSuggest } from '@/lib/suggest';
 
 export const maxDuration = 60;
 
@@ -23,8 +26,15 @@ export async function POST(req) {
     for (const a of readable) {
       try { files.push({ name: a.name, kind: a.kind, data: await gmailAttachment(owner, id, a.id) }); } catch {}
     }
-    const oidc = (await headers()).get('x-vercel-oidc-token');
-    return NextResponse.json(await suggestTasks(m, files, oidc));
+    // Per-user daily cap so one account can't use up the shared free AI credit.
+    const day = new Date().toISOString().slice(0, 10);
+    const usage = (await getDoc(owner, 'setting', 'aiUsage')) || {};
+    const used = usage.day === day ? usage.count || 0 : 0;
+    const oidc = used < DAILY ? (await headers()).get('x-vercel-oidc-token') : null;
+    const result = used < DAILY ? await suggestTasks(m, files, oidc) : { tasks: basicSuggest(m.subject, m.text || ''), source: 'basic' };
+    if (result.source === 'ai') await putDoc(owner, 'setting', 'aiUsage', { id: 'aiUsage', day, count: used + 1 });
+    if (used >= DAILY) result.aiError = `daily limit of ${DAILY} smart suggestions reached, it resets tomorrow`;
+    return NextResponse.json(result);
   } catch (e) {
     return fail(e);
   }
