@@ -264,7 +264,7 @@ export default function Planner() {
   };
 
   // Adds a subtask under a task (saving the main task first if it's new) and puts it on the board.
-  const addSubtask = async (parent, { title, notes = '' }) => {
+  const addSubtask = async (parent, { title, notes = '', checklist = [], due = null }) => {
     let p = parent;
     if (!data.tasks.some((x) => x.id === parent.id)) {
       const r = await persistDraft(parent);
@@ -283,9 +283,9 @@ export default function Planner() {
       parentId: p.id,
       labels: [],
       start: null,
-      finish: null,
+      finish: due && !isNaN(new Date(due)) ? new Date(due).toISOString() : null,
       assignee: p.assignee || '',
-      checklist: [],
+      checklist: checklist.map((text) => ({ id: uid(), text, done: false })),
       files: [],
       timeLogs: [],
       createdAt: new Date().toISOString(),
@@ -998,6 +998,7 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
   const [ideas, setIdeas] = useState(null); // null = not asked yet
   const [ideasBusy, setIdeasBusy] = useState(false);
   const [ideasSource, setIdeasSource] = useState('');
+  const [ideasNote, setIdeasNote] = useState('');
   const [adding, setAdding] = useState({});
   const [uploading, setUploading] = useState(0);
   const fileRef = useRef(null);
@@ -1021,6 +1022,7 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
       const r = await api('/api/gmail/suggest', { method: 'POST', body: JSON.stringify({ id: gmailId }) });
       setIdeas(r.tasks.map((x, i) => ({ ...x, key: i })));
       setIdeasSource(r.source);
+      setIdeasNote(r.aiError || '');
     } catch (e) {
       say(e.message, true);
       setIdeas([]);
@@ -1132,7 +1134,17 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
                 <span className="idea-num">{i + 1}</span>
                 <div className="idea-body">
                   <input className="plain" value={idea.title} disabled={!!idea.addedId} onChange={(e) => setIdeas((l) => l.map((x) => (x.key === idea.key ? { ...x, title: e.target.value } : x)))} />
+                  {(idea.due || idea.checklist?.length > 0) && (
+                    <div className="idea-meta small">
+                      {idea.due && <span>📅 Due {fmtDateTime(new Date(idea.due).toISOString())}</span>}
+                      {idea.checklist?.length > 0 && <span>☑ {idea.checklist.length} step{idea.checklist.length > 1 ? 's' : ''}</span>}
+                    </div>
+                  )}
                   {idea.notes && <div className="muted small">{idea.notes}</div>}
+                  {idea.checklist?.length > 0 && (
+                    <ul className="idea-steps small">{idea.checklist.map((c, j) => <li key={j}>{c}</li>)}</ul>
+                  )}
+                  {idea.why && <div className="idea-why small">Why: {idea.why}</div>}
                 </div>
                 {idea.addedId ? (
                   <button className="link ok" onClick={() => onOpenTask(t, data.tasks.find((x) => x.id === idea.addedId) || { id: idea.addedId })}>✓ Added · open</button>
@@ -1144,7 +1156,7 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
                 )}
               </div>
             ))}
-            {ideas?.length > 0 && <p className="muted small">Each one is added to your board as a subtask of this task, with the same client, project and goal. Open it to add labels, dates, a checklist or a different person.{ideasSource === 'basic' ? ' (Basic suggestions: smart suggestions are not available right now.)' : ''}</p>}
+            {ideas?.length > 0 && <p className="muted small">Each one is added to your board as a subtask of this task, with the same client, project and goal. Open it to add labels, dates, a checklist or a different person.{ideasSource === 'basic' ? ` These are basic suggestions because the AI reader is off${ideasNote ? ` (${ideasNote})` : ''}.` : ''}</p>}
           </div>
         )}
         <div className="grid2">
