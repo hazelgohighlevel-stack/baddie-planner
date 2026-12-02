@@ -89,6 +89,12 @@ export default function Planner() {
   const [syncing, setSyncing] = useState(false);
   const [, tick] = useState(0);
   const [navOpen, setNavOpen] = useState(false);
+  const [menu, setMenu] = useState(null); // right-click color menu { x, y, clientId, task }
+  const openMenu = useCallback((e, clientId, task = null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: Math.min(e.clientX, window.innerWidth - 300), y: Math.min(e.clientY, window.innerHeight - 260), clientId, task });
+  }, []);
 
   const say = useCallback((msg, bad = false) => {
     setToast({ msg, bad });
@@ -345,7 +351,7 @@ export default function Planner() {
             <span className="dot" style={{ background: '#F2D2B8' }} /> All clients
           </button>
           {activeClients.map((c) => (
-            <button key={c.id} className={clientFilter === c.id ? 'on' : ''} onClick={() => setClientFilter(c.id)}>
+            <button key={c.id} className={clientFilter === c.id ? 'on' : ''} onClick={() => setClientFilter(c.id)} onContextMenu={(e) => openMenu(e, c.id)} title="Right-click to change this client's color">
               <span className="dot" style={{ background: c.color }} /> {c.name}
               <span className="count">{data.tasks.filter((t) => t.clientId === c.id && t.status !== 'done' && !t.archived).length || ''}</span>
             </button>
@@ -404,10 +410,10 @@ export default function Planner() {
         )}
 
         {view === 'board' && activeClients.length > 0 && (
-          <Board tasks={visibleTasks} allTasks={data.tasks} clientsById={clientsById} labels={data.settings.labels} onOpen={(t) => setEditing(structuredClone(t))} onMove={(t, status) => save('task', { ...t, status, completedAt: status === 'done' ? new Date().toISOString() : null })} onNew={(status) => newTask({ status })} onTimer={toggleTimer} />
+          <Board onMenu={openMenu} tasks={visibleTasks} allTasks={data.tasks} clientsById={clientsById} labels={data.settings.labels} onOpen={(t) => setEditing(structuredClone(t))} onMove={(t, status) => save('task', { ...t, status, completedAt: status === 'done' ? new Date().toISOString() : null })} onNew={(status) => newTask({ status })} onTimer={toggleTimer} />
         )}
         {view === 'calendar' && activeClients.length > 0 && (
-          <Calendar tasks={visibleTasks} clientsById={clientsById} onOpen={(t) => setEditing(structuredClone(t))} onNew={(date) => { const s = new Date(date); s.setHours(9, 0, 0, 0); const f = new Date(s); f.setHours(10); newTask({ start: s.toISOString(), finish: f.toISOString() }); }} />
+          <Calendar tasks={visibleTasks} clientsById={clientsById} onMenu={openMenu} onOpen={(t) => setEditing(structuredClone(t))} onNew={(date) => { const s = new Date(date); s.setHours(9, 0, 0, 0); const f = new Date(s); f.setHours(10); newTask({ start: s.toISOString(), finish: f.toISOString() }); }} />
         )}
         {view === 'review' && (
           <Review inbox={data.inbox} clientsById={clientsById} lastSync={data.settings.lastSync} onSync={syncGmail} syncing={syncing}
@@ -486,6 +492,15 @@ export default function Planner() {
           }}
         />
       )}
+      {menu && (
+        <ColorMenu
+          menu={menu}
+          client={clientsById[menu.clientId]}
+          onClose={() => setMenu(null)}
+          onClientColor={async (color) => { const c = clientsById[menu.clientId]; setMenu(null); if (c) { await save('client', { ...c, color }); say(`${c.name} is now this color everywhere`); } }}
+          onTaskColor={async (color) => { const t = data.tasks.find((x) => x.id === menu.task?.id); setMenu(null); if (t) await save('task', { ...t, color }); }}
+        />
+      )}
       {toast && <div className={`toast ${toast.bad ? 'bad' : ''}`}>{toast.msg}</div>}
     </div>
   );
@@ -502,7 +517,7 @@ function allEmails(data) {
 }
 
 // ---------- Board ----------
-function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, onTimer }) {
+function Board({ onMenu, tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, onTimer }) {
   const byId = Object.fromEntries(allTasks.map((t) => [t.id, t]));
   const kids = {};
   allTasks.forEach((t) => { if (t.parentId) (kids[t.parentId] ||= []).push(t); });
@@ -538,7 +553,7 @@ function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, on
               <button className="link" onClick={() => onNew(s.id)}>+ Add</button>
             </div>
             {list.map((t) => (
-              <TaskCard key={t.id} t={t} client={clientsById[t.clientId]} labels={labels} onOpen={onOpen} onTimer={onTimer} onToggleSub={(c) => onMove(c, c.status === 'done' ? 'todo' : 'done')} subtasks={kids[t.id] || []} />
+              <TaskCard key={t.id} t={t} client={clientsById[t.clientId]} labels={labels} onOpen={onOpen} onTimer={onTimer} onToggleSub={(c) => onMove(c, c.status === 'done' ? 'todo' : 'done')} onMenu={onMenu} subtasks={kids[t.id] || []} />
             ))}
             {!list.length && <p className="col-empty">{s.hint || 'Drop tasks here'}</p>}
           </section>
@@ -548,7 +563,7 @@ function Board({ tasks, allTasks, clientsById, labels, onOpen, onMove, onNew, on
   );
 }
 
-function TaskCard({ t, client, labels, onOpen, onTimer, onToggleSub, subtasks = [] }) {
+function TaskCard({ t, client, labels, onOpen, onTimer, onToggleSub, onMenu, subtasks = [] }) {
   const subDone = subtasks.filter((x) => x.status === 'done').length;
   const done = (t.checklist || []).filter((c) => c.done).length;
   const total = (t.checklist || []).length;
@@ -559,6 +574,7 @@ function TaskCard({ t, client, labels, onOpen, onTimer, onToggleSub, subtasks = 
       draggable
       onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)}
       onClick={() => onOpen(t)}
+      onContextMenu={(e) => onMenu?.(e, t.clientId, t)}
       style={t.color ? { borderLeftColor: t.color, background: `linear-gradient(135deg, ${t.color}2e, ${t.color}10 60%, rgba(255,255,255,.85))` } : { borderLeftColor: client?.color || '#102544' }}
     >
       <div className="card-client">{client?.name || 'No client'}{t.source ? ' · from email' : ''}</div>
@@ -602,7 +618,7 @@ function TaskCard({ t, client, labels, onOpen, onTimer, onToggleSub, subtasks = 
 }
 
 // ---------- Calendar ----------
-function Calendar({ tasks, clientsById, onOpen, onNew }) {
+function Calendar({ tasks, clientsById, onOpen, onNew, onMenu }) {
   const [cursor, setCursor] = useState(() => { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d; });
   const first = new Date(cursor);
   const startGrid = new Date(first);
@@ -649,7 +665,7 @@ function Calendar({ tasks, clientsById, onOpen, onNew }) {
                 const c = clientsById[t.clientId];
                 const isStart = t.start && dayKey(t.start) === k;
                 return (
-                  <button key={t.id} className={`cal-item ${t.status === 'done' ? 'is-done' : ''} ${isOverdue(t) ? 'late' : ''}`} style={{ background: c?.color || '#102544' }} onClick={() => onOpen(t)} title={t.title}>
+                  <button key={t.id} className={`cal-item ${t.status === 'done' ? 'is-done' : ''} ${isOverdue(t) ? 'late' : ''}`} style={{ background: t.color || c?.color || '#102544' }} onClick={() => onOpen(t)} onContextMenu={(e) => onMenu(e, t.clientId, t)} title={`${t.title}${c ? ` · ${c.name}` : ''} (right-click to change color)`}>
                     {isStart ? `${fmtTime(t.start)} ` : ''}{t.title}
                   </button>
                 );
@@ -899,6 +915,43 @@ function ProjectBlock({ p, tasks, save, remove, onOpenTask, onNewTask }) {
             </button>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- Right-click color menu ----------
+function ColorMenu({ menu, client, onClose, onClientColor, onTaskColor }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const away = (e) => { if (!ref.current?.contains(e.target)) onClose(); };
+    const key = (e) => e.key === 'Escape' && onClose();
+    window.addEventListener('mousedown', away);
+    window.addEventListener('keydown', key);
+    window.addEventListener('scroll', onClose, true);
+    return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', key); window.removeEventListener('scroll', onClose, true); };
+  }, [onClose]);
+  const palette = [...new Set([...CLIENT_COLORS, ...CARD_COLORS])];
+  return (
+    <div ref={ref} className="ctx-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={(e) => e.preventDefault()}>
+      {client && (
+        <>
+          <div className="ctx-title"><span className="dot" style={{ background: client.color }} /> Color for <b>{client.name}</b></div>
+          <p className="ctx-hint">Changes every task of this client on the board and calendar.</p>
+          <div className="swatches">
+            {palette.map((c) => <button key={c} className={`swatch ${client.color === c ? 'on' : ''}`} style={{ background: c }} aria-label={`Client color ${c}`} onClick={() => onClientColor(c)} />)}
+            <label className="swatch custom" title="Pick any color"><input type="color" defaultValue={client.color || '#145CD6'} onChange={(e) => onClientColor(e.target.value)} /><span>Custom</span></label>
+          </div>
+        </>
+      )}
+      {menu.task && (
+        <>
+          <div className="ctx-title" style={{ marginTop: 12 }}>Just this task</div>
+          <div className="swatches">
+            <button className={`swatch none ${!menu.task.color ? 'on' : ''}`} onClick={() => onTaskColor('')}>Client color</button>
+            {CARD_COLORS.map((c) => <button key={c} className={`swatch ${menu.task.color === c ? 'on' : ''}`} style={{ background: c }} aria-label={`Task color ${c}`} onClick={() => onTaskColor(c)} />)}
+          </div>
+        </>
       )}
     </div>
   );
