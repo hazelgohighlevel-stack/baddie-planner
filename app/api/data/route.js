@@ -5,18 +5,18 @@ import { ensureClientFolder, isConnected, googleConfigured } from '@/lib/google'
 import { notifyTask } from '@/lib/notify';
 import { publicUser } from '@/lib/session';
 
-const WRITABLE = ['client', 'project', 'task', 'inbox', 'setting'];
+const WRITABLE = ['client', 'project', 'task', 'inbox', 'setting', 'note'];
 
 export async function GET() {
   const { error, user, owner } = await guard();
   if (error) return error;
   try {
-    const [clients, projects, tasks, inbox, settings, google, drive] = await Promise.all([
+    const [clients, projects, tasks, inbox, settings, google, drive, notes] = await Promise.all([
       listDocs(owner, 'client'), listDocs(owner, 'project'), listDocs(owner, 'task'), listDocs(owner, 'inbox'),
-      getSettings(owner), getDoc(owner, 'setting', 'google'), getDoc(owner, 'setting', 'drive'),
+      getSettings(owner), getDoc(owner, 'setting', 'google'), getDoc(owner, 'setting', 'drive'), listDocs(owner, 'note'),
     ]);
     return NextResponse.json({
-      clients, projects, tasks,
+      clients, projects, tasks, notes,
       inbox: inbox.filter((m) => m.status === 'pending').sort((a, b) => (b.date || '').localeCompare(a.date || '')),
       settings,
       user: publicUser(user),

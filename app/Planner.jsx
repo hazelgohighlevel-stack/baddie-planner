@@ -11,6 +11,7 @@ const STATUSES = [
   { id: 'doing', name: 'Doing' },
   { id: 'done', name: 'Done' },
 ];
+const CARD_COLORS = ['#145CD6', '#7C3AED', '#DB2777', '#E11D48', '#EA580C', '#D97706', '#B68A42', '#16A34A', '#0F766E', '#0891B2', '#475569', '#102544'];
 const CLIENT_COLORS = ['#145CD6', '#102544', '#B68A42', '#C2410C', '#0F766E', '#7C3AED', '#BE185D', '#4D7C0F'];
 
 function toLocalInput(iso) {
@@ -108,7 +109,7 @@ export default function Planner() {
     load().then((d) => {
       const qs = new URLSearchParams(window.location.search);
       const v = qs.get('view');
-      if (['board', 'calendar', 'review', 'clients', 'time', 'settings'].includes(v)) setView(v);
+      if (['board', 'calendar', 'review', 'notes', 'clients', 'time', 'settings'].includes(v)) setView(v);
       if (qs.get('connected')) say('Google connected. Gmail and Drive are ready.');
       if (qs.get('error')) say(qs.get('error'), true);
       if (qs.get('connected') || qs.get('error') || v) window.history.replaceState(null, '', '/');
@@ -126,7 +127,7 @@ export default function Planner() {
 
   const save = useCallback(
     async (kind, doc) => {
-      const key = { client: 'clients', project: 'projects', task: 'tasks' }[kind];
+      const key = { client: 'clients', project: 'projects', task: 'tasks', note: 'notes' }[kind];
       if (key) {
         setData((d) => {
           const list = d[key].filter((x) => x.id !== doc.id);
@@ -148,7 +149,7 @@ export default function Planner() {
 
   const remove = useCallback(
     async (kind, id) => {
-      const key = { client: 'clients', project: 'projects', task: 'tasks', inbox: 'inbox' }[kind];
+      const key = { client: 'clients', project: 'projects', task: 'tasks', inbox: 'inbox', note: 'notes' }[kind];
       setData((d) => ({ ...d, [key]: d[key].filter((x) => x.id !== id) }));
       try {
         await api(`/api/data?kind=${kind}&id=${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -310,6 +311,7 @@ export default function Planner() {
     ['board', 'Board'],
     ['calendar', 'Calendar'],
     ['review', `To review${data.inbox.length ? ` (${data.inbox.length})` : ''}`],
+    ['notes', 'Notes'],
     ['clients', 'Clients & goals'],
     ['time', 'Time'],
     ['settings', 'Settings'],
@@ -393,7 +395,7 @@ export default function Planner() {
             <a className="btn primary" href="/connect">Connect Google</a>
           </div>
         )}
-        {!activeClients.length && view !== 'settings' && (
+        {!activeClients.length && view !== 'settings' && view !== 'notes' && (
           <div className="empty-hero">
             <h2>Start with your first client</h2>
             <p>Add a client, pick who is responsible for them, and list the email addresses their requests come from.</p>
@@ -432,6 +434,7 @@ export default function Planner() {
         )}
         {view === 'time' && <TimeView data={data} clientsById={clientsById} clientFilter={clientFilter} />}
         {view === 'settings' && <Settings data={data} save={save} />}
+        {view === 'notes' && <Notes data={data} clientFilter={clientFilter} clientsById={clientsById} save={save} remove={remove} />}
       </main>
 
       {editing && (
@@ -444,6 +447,7 @@ export default function Planner() {
           onTimer={toggleTimer}
           say={say}
           onAddSubtask={addSubtask}
+          onAddLabel={(l) => save('setting', { ...data.settings, labels: [...data.settings.labels, l] })}
           onOpenTask={openFromModal}
           onSaveChild={(c) => save('task', c)}
           onSave={async (t) => {
@@ -555,7 +559,7 @@ function TaskCard({ t, client, labels, onOpen, onTimer, onToggleSub, subtasks = 
       draggable
       onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)}
       onClick={() => onOpen(t)}
-      style={{ borderLeftColor: client?.color || '#102544' }}
+      style={t.color ? { borderLeftColor: t.color, background: `linear-gradient(135deg, ${t.color}2e, ${t.color}10 60%, rgba(255,255,255,.85))` } : { borderLeftColor: client?.color || '#102544' }}
     >
       <div className="card-client">{client?.name || 'No client'}{t.source ? ' · from email' : ''}</div>
       <h4>{t.title}</h4>
@@ -900,6 +904,116 @@ function ProjectBlock({ p, tasks, save, remove, onOpenTask, onNewTask }) {
   );
 }
 
+// ---------- Notes ----------
+function noteTitle(n) {
+  return n.title?.trim() || (n.body || '').split('\n').find((l) => l.trim())?.trim().slice(0, 60) || 'Untitled note';
+}
+function Notes({ data, clientFilter, clientsById, save, remove }) {
+  const notes = data.notes || [];
+  const [q, setQ] = useState('');
+  const [openId, setOpenId] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [status, setStatus] = useState('');
+  const timer = useRef(null);
+  const latest = useRef(null);
+
+  const list = notes
+    .filter((n) => clientFilter === 'all' || n.clientId === clientFilter)
+    .filter((n) => !q.trim() || `${n.title} ${n.body}`.toLowerCase().includes(q.trim().toLowerCase()))
+    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current);
+    const d = latest.current;
+    if (!d || !d._dirty) return;
+    latest.current = { ...d, _dirty: false };
+    const { _dirty, ...doc } = d;
+    setStatus('Saving…');
+    const r = await save('note', doc);
+    setStatus(r ? 'Saved' : 'Not saved');
+  }, [save]);
+
+  useEffect(() => () => { flush(); }, [flush]);
+
+  const edit = (patch) => {
+    setDraft((d) => {
+      const next = { ...d, ...patch, _dirty: true };
+      latest.current = next;
+      return next;
+    });
+    setStatus('Typing…');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, 700);
+  };
+
+  const open = async (n) => {
+    await flush();
+    setOpenId(n.id);
+    setDraft({ ...n });
+    latest.current = { ...n };
+    setStatus('');
+  };
+
+  const create = async () => {
+    await flush();
+    const n = { id: uid(), title: '', body: '', clientId: clientFilter !== 'all' ? clientFilter : '', pinned: false, createdAt: new Date().toISOString() };
+    setOpenId(n.id);
+    setDraft(n);
+    latest.current = { ...n };
+    setStatus('Saving…');
+    await save('note', n);
+    setStatus('Saved');
+  };
+
+  const current = draft && openId === draft.id ? draft : null;
+  return (
+    <div className="notes">
+      <div className="notes-list">
+        <div className="row">
+          <input placeholder="Search notes" value={q} onChange={(e) => setQ(e.target.value)} />
+          <button className="btn primary" onClick={create}>+ Note</button>
+        </div>
+        {!list.length && <p className="muted small" style={{ padding: '10px 4px' }}>{notes.length ? 'No notes match.' : 'No notes yet. Click + Note to write your first one: logins to request, meeting notes, ideas, anything.'}</p>}
+        {list.map((n) => {
+          const c = clientsById[n.clientId];
+          const shown = current && current.id === n.id ? current : n;
+          return (
+            <button key={n.id} className={`note-item ${openId === n.id ? 'on' : ''}`} onClick={() => open(n)}>
+              <div className="note-item-top">
+                <strong>{shown.pinned ? '📌 ' : ''}{noteTitle(shown)}</strong>
+              </div>
+              <div className="muted small clamp">{(shown.body || '').replace(/\s+/g, ' ').slice(0, 120) || 'Empty note'}</div>
+              <div className="note-item-meta small">
+                {c && <span><span className="dot" style={{ background: c.color }} /> {c.name}</span>}
+                <span className="muted">{shown.updatedAt ? fmtDateTime(shown.updatedAt) : ''}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <div className="note-editor">
+        {!current ? (
+          <div className="empty">Pick a note on the left, or click + Note.</div>
+        ) : (
+          <>
+            <div className="note-tools">
+              <select value={current.clientId || ''} onChange={(e) => edit({ clientId: e.target.value })}>
+                <option value="">No client (general)</option>
+                {data.clients.filter((c) => !c.archived || c.id === current.clientId).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <button className={`btn ghost small-btn ${current.pinned ? 'on' : ''}`} onClick={() => edit({ pinned: !current.pinned })}>{current.pinned ? '📌 Pinned' : 'Pin to top'}</button>
+              <span className="muted small" style={{ marginLeft: 'auto' }}>{status}</span>
+              <button className="link danger" onClick={async () => { if (!confirmDelete(noteTitle(current))) return; clearTimeout(timer.current); latest.current = null; await remove('note', current.id); setOpenId(null); setDraft(null); }}>Delete</button>
+            </div>
+            <input className="title-input note-title" placeholder="Note title" value={current.title || ''} onChange={(e) => edit({ title: e.target.value })} />
+            <textarea className="note-body" placeholder="Write anything: meeting notes, logins to request, client preferences, ideas…" value={current.body || ''} onChange={(e) => edit({ body: e.target.value })} onBlur={flush} autoFocus={!current.body} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---------- Time ----------
 function TimeView({ data, clientsById, clientFilter }) {
   const [range, setRange] = useState('week');
@@ -1001,12 +1115,52 @@ function Settings({ data, save }) {
           <a className="btn ghost" href="/api/auth/logout">Sign out</a>
         </div>
       </section>
+      <PasswordPanel />
     </div>
   );
 }
 
+function PasswordPanel() {
+  const [f, setF] = useState({ current: '', password: '', confirm: '' });
+  const [show, setShow] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (f.password !== f.confirm) return setMsg({ bad: true, text: "The new passwords don't match." });
+    setBusy(true);
+    try {
+      await api('/api/auth/password', { method: 'POST', body: JSON.stringify({ current: f.current, password: f.password }) });
+      setF({ current: '', password: '', confirm: '' });
+      setMsg({ bad: false, text: 'Password changed. Any other device you were signed in on has been signed out.' });
+    } catch (err) {
+      setMsg({ bad: true, text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const type = show ? 'text' : 'password';
+  return (
+    <section className="panel">
+      <h2>Change password</h2>
+      <form className="pw-form" onSubmit={submit}>
+        <label>Current password<input type={type} autoComplete="current-password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} required /></label>
+        <label>New password<input type={type} autoComplete="new-password" minLength={8} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required /></label>
+        <label>Confirm new password<input type={type} autoComplete="new-password" minLength={8} value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} required /></label>
+        <div className="row">
+          <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /> Show passwords</label>
+          <button className="btn primary" disabled={busy} style={{ marginLeft: 'auto' }}>{busy ? 'Saving…' : 'Change password'}</button>
+        </div>
+        <p className="muted small">At least 8 characters. Forgot your current one? Sign out and use "Forgot password?" on the sign-in page.</p>
+        {msg && <p className={msg.bad ? 'late small' : 'ok small'}>{msg.text}</p>}
+      </form>
+    </section>
+  );
+}
+
 // ---------- Task modal ----------
-function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete, onTimer, say, onAddSubtask, onOpenTask, onSaveChild }) {
+function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete, onTimer, say, onAddSubtask, onOpenTask, onSaveChild, onAddLabel }) {
+  const [newLabel, setNewLabel] = useState(null); // { name, color } while adding
   const [item, setItem] = useState('');
   const [subText, setSubText] = useState('');
   const [showEmail, setShowEmail] = useState(!!task._inboxId);
@@ -1219,6 +1373,20 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
         </div>
 
         <div className="field">
+          <div className="field-title">Card color</div>
+          <div className="swatches">
+            <button type="button" className={`swatch none ${!t.color ? 'on' : ''}`} title="Use the client's color" onClick={() => set('color', '')}>Client color</button>
+            {CARD_COLORS.map((c) => (
+              <button type="button" key={c} className={`swatch ${t.color === c ? 'on' : ''}`} style={{ background: c }} title={c} aria-label={`Card color ${c}`} onClick={() => set('color', c)} />
+            ))}
+            <label className="swatch custom" title="Pick any color">
+              <input type="color" value={t.color || '#145CD6'} onChange={(e) => set('color', e.target.value)} />
+              <span>Custom</span>
+            </label>
+          </div>
+        </div>
+
+        <div className="field">
           <div className="field-title">Labels</div>
           <div className="chips">
             {data.settings.labels.map((l) => {
@@ -1229,7 +1397,29 @@ function TaskModal({ task, setTask, data, clientsById, onClose, onSave, onDelete
                 </button>
               );
             })}
+            {!newLabel && <button type="button" className="chip add-label" onClick={() => setNewLabel({ name: '', color: CARD_COLORS[data.settings.labels.length % CARD_COLORS.length] })}>+ New label</button>}
           </div>
+          {newLabel && (
+            <form className="new-label" onSubmit={async (e) => {
+              e.preventDefault();
+              const name = newLabel.name.trim();
+              if (!name) return;
+              if (data.settings.labels.some((l) => l.name.toLowerCase() === name.toLowerCase())) return say('That label already exists', true);
+              await onAddLabel({ name, color: newLabel.color });
+              set('labels', [...(t.labels || []), name]);
+              setNewLabel(null);
+            }}>
+              <input autoFocus placeholder="Label name, e.g. Waiting on client" maxLength={30} value={newLabel.name} onChange={(e) => setNewLabel({ ...newLabel, name: e.target.value })} />
+              <div className="swatches">
+                {CARD_COLORS.map((c) => <button type="button" key={c} className={`swatch ${newLabel.color === c ? 'on' : ''}`} style={{ background: c }} aria-label={`Label color ${c}`} onClick={() => setNewLabel({ ...newLabel, color: c })} />)}
+              </div>
+              <div className="row">
+                <span className="chip" style={{ background: newLabel.color }}>{newLabel.name.trim() || 'Preview'}</span>
+                <button className="btn primary small-btn" style={{ marginLeft: 'auto' }}>Add label</button>
+                <button type="button" className="btn ghost small-btn" onClick={() => setNewLabel(null)}>Cancel</button>
+              </div>
+            </form>
+          )}
         </div>
 
         <label className="field">Notes
